@@ -251,7 +251,7 @@ The CSP in target mode has:
 
 **Why these choices.** The course's belief-state filter for a moving target (Session 17) extends directly to probabilities, which is what `predict_ship_belief` requires. Per-ship grids of 100 positions cost about 1 ms per turn. A joint belief over the whole fleet would not fit in 5 s.
 
-**Defence.** Moving costs nothing, so the agent moves one undamaged ship every turn. It prefers sideways moves of short ships, which change all of their cells, and keeps away from our own damaged ships, which is where rivals aim next. Our ships are placed at random, with no two touching.
+**Defence.** Moving costs nothing, so the agent moves one undamaged ship every turn. It prefers sideways moves of short ships, which change all of their cells, and keeps away from our own damaged ships, which is where rivals aim next. Our ships are placed at random, with no two sharing a side (they may still touch diagonally).
 
 #### Baseline against improved version
 **Method.** We ran games with the tournament's own engine (`games/battleship/engine.py`). Every observation and answer went through JSON, as in the real judge.
@@ -266,7 +266,7 @@ Each cycle changed one thing, and the version files are kept in `versions/`.
 | v0 baseline | Probability map that assumes static ships, plus target mode | 45.4 / 64.0 / 67.2 | 66% | 50% |
 | v1a | + filter with a fixed move rate of 0.4 | 53.4 / 69.3 / 66.4 (88 of 150 static games never finished) | — | — |
 | v1 | + filter with Bayes over three move-rate hypotheses | 47.9 / 64.5 / 65.0 | 61% | 53% |
-| v2 | + defence (move a ship every turn, no-touch placement) | 49.2 / 64.2 / 68.4 | 92% | 94% |
+| v2 | + defence (move a ship every turn, placement with no two ships side by side) | 49.2 / 64.2 / 68.4 | 92% | 94% |
 | **v3 (final)** | + sonar when the best cell is below 0.12 | **45.6 / 57.9 / 65.2** | **92%** | **94%** |
 
 **Head-to-head results:**
