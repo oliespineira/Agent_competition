@@ -27,6 +27,7 @@ INFINITY = 10 ** 9          # bigger than every possible score; starting value f
 
 # Feature 1: MATERIAL. Session 15 uses pawn 1, knight/bishop 3, rook 5, queen 9.
 # We use the same idea in centipawns (bishop slightly above knight, a common refinement).
+# These values are also from Michniewski's Simplified Evaluation Function (see below).
 PIECE_VALUE = {
     chess.PAWN: 100,
     chess.KNIGHT: 320,

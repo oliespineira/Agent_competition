@@ -52,13 +52,15 @@ Learned values (the Catan Q-table) are stored inside `catan_agent.py`, so each a
 
 Road Trip: no learned parameters; everything is computed during the 5 seconds.
 
-Chess: no learned parameters. The evaluation weights and piece-square tables are hand-set (the tables come from Michniewski's Simplified Evaluation Function).
+Chess: no learned parameters. The piece values and piece-square tables come from Michniewski's Simplified Evaluation Function; we did not tune them.
 
 Catan: tabular Q-learning, 80,000 self-play games against the baseline, about 20 minutes on a 2-core machine; the table is stored inside `catan_agent.py`. The agent that actually plays uses search, not the table. Full details and commands are in the Catan technical explanation below.
 
 Battleship: no learned parameters; the rival's move rate is inferred during the game with Bayes' rule.
 
 ## Tests
+
+The offline comparisons below (baselines, earlier versions, test rivals and the exact solvers used to check Road Trip optimality) were run with development scripts that are not included, because the submission format contains only the four agent files and this README. Results obtained with the course judge can be reproduced with the notebook.
 
 **Road Trip.** `check_requirements("roadtrip_agent.py")`:
 
@@ -253,13 +255,18 @@ The CSP in target mode has:
 
 **Defence.** Moving costs nothing, so the agent moves one undamaged ship every turn. It prefers sideways moves of short ships, which change all of their cells, and keeps away from our own damaged ships, which is where rivals aim next. Our ships are placed at random, with no two sharing a side (they may still touch diagonally).
 
+**Hand-chosen values.** Except for the sonar threshold, which was tested, these constants were chosen by hand and not tuned:
+- `EXTRA_SHIP_WEIGHT = 0.3`: when several assignments of ships could explain a group of hits, each extra ship multiplies an assignment's weight by 0.3, because a few ships explaining the hits is more likely than many. The value only needs to be clearly below 1.
+- Defensive move weights: +3 for each of our cells moved out of danger, −2 for each cell still in danger after the move, +1 for a sideways move, +0.3 per cell of length below 6 (short ships are easier to hide), plus a random number between 0 and 1 so the rival cannot predict us. They only set the order of these preferences. The defence as a whole was tested (v2 below), but these weights were not.
+- The middle move-rate hypothesis 0.25 (Bayes shifts weight toward whichever hypothesis fits the rival), the 20,000-node backtracking cap, and the 0.6 s clock reserve (whole games use about 0.2 s).
+
 #### Baseline against improved version
 **Method.** We ran games with the tournament's own engine (`games/battleship/engine.py`). Every observation and answer went through JSON, as in the real judge.
 - **Rivals:** `demo_a`, `demo_b`, our own earlier versions, and a test rival that moves a ship on every turn. That last rival is the worst case for any belief filter.
 - **Win rate:** 200 to 300 games per pairing, seeds 1–300.
 - **Turns to sink the whole fleet:** win rate stops discriminating against weak rivals, so we also measured this against a passive rival that never threatens us. It moves never (q0), on 25% of turns (q25) or on every turn (q100). 150–300 seeds, from seed 1001.
 
-Each cycle changed one thing, and the version files are kept in `versions/`.
+Each cycle changed one thing. The earlier versions were development files and are not part of this submission.
 
 | Version | Change | Turns to sink the fleet (q0 / q25 / q100) | Win % vs demo_a | Win % vs every-turn mover |
 |---|---|---|---|---|
@@ -362,6 +369,7 @@ Worked example (illustrative numbers): `Q = 3.30`, `r = 1`, `best_next = 3.10`, 
 - 80,000 games in short batches with a saved checkpoint, about 20 minutes of computing on a 2-core Linux machine.
 - Entries updated fewer than 30 times are discarded. The exported table has 938 entries over 259 states and is stored in `catan_agent.py`.
 - Repeating a 2,000-game run, in one batch or two, gave an identical table.
+- Re-training from scratch (80,000 games, about 22 minutes on one CPU core) reproduces the stored table exactly: the same 938 entries with identical values. The training script is not included, because the submission format contains only the four agent files and this README.
 
 To reproduce (`ai_agent_tournament` is the extracted course folder; `q_checkpoint.json` must not exist at the start):
 
@@ -439,7 +447,7 @@ python training/train_q_catan.py evaluate --root ai_agent_tournament --games 100
 **Course judge** (`run_game`, real clocks, match seeds 3000 onward): 52 wins in 60 games against `demo`, 20 in 20 against `demo_b`, no incidents. `check_requirements`: 4 of 4 Catan checks pass.
 
 #### How the search weights were chosen
-The weights were set by hand, **not learned**. Changes were kept only if they won matches. These development matches used scripts and earlier versions that are not part of this submission, so the course folder alone cannot reproduce them.
+The 34 feature weights were estimated from game knowledge, with the help of Claude, and are **not learned**. They were not tuned one by one: only the changes in the table below were kept or rejected by playing matches. These development matches used scripts and earlier versions that are not part of this submission, so the course folder alone cannot reproduce them.
 
 | Change | Games | Win rate against previous best | Decision |
 |---|---|---|---|

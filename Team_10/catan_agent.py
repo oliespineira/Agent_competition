@@ -29,8 +29,8 @@ How it decides
   [Session 23].
 * Evaluation [Session 15]: score() adds up our features, each multiplied by its
   weight, and subtracts the rival's, scaled down so that our own progress counts more
-  than blocking. The weights were chosen by hand and kept or rejected by playing
-  matches; they are not learned.
+  than blocking. The weights were estimated from game knowledge and are not learned;
+  only a few additions (listed in the README) were kept or rejected by playing matches.
 * Search over one turn [Session 6]: a turn can be several actions in a row (trade,
   then build, then buy). plan() is a local beam search: at each step it keeps only the
   BEAM_WIDTH best positions instead of all of them. Two orders of actions that reach
@@ -528,7 +528,7 @@ FEATURES = (
 )
 
 
-# Weight of each feature, chosen by hand and then kept or rejected by playing matches. They are not learned.
+# Weight of each feature, estimated from game knowledge. They are not learned and were not tuned one by one.
 W_ME = {
     "vp": 1.6, "vp_sq": 0.04, "prod_wood": 0.045, "prod_brick": 0.045, "prod_sheep": 0.025, "prod_wheat": 0.06,
     "prod_ore": 0.055, "prod_total": 0.02, "prod_sqrt": 0.12, "diversity": 0.16, "numbers": 0.03, "port3": 0.12,
