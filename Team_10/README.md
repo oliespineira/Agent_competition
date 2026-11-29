@@ -146,6 +146,10 @@ Key property: if D(a, b) is the shortest-path distance, then for any order π, L
 4. **Cheapest insertion on the real graph** (`insertion`). It grows a simple cycle one required city at a time, inserting each where it adds the fewest km along paths that avoid the cycle. It almost always yields a valid route even on maps where nearly all good orders are infeasible.
 5. **`local_search`** (required function). The same 2-opt + Or-opt + double-bridge ILS (`_ils`) on the given distance matrix.
 
+**Acceptance rules.** In the playing solver, the descent accepts the first improving move. After each kick and descent, the result always becomes the current route, and the best route is kept separately; kicks start from the run's best route on three iterations out of four and from the current route on the fourth. The required `local_search` (`_ils`) accepts a shorter tour, and also a longer one with probability 0.05, so it can leave a local optimum.
+
+**Hand-chosen values.** Not tuned: the penalty of 20,000 km per shared city (larger than any valid route we found, so a valid route always beats an invalid one, while fewer shared cities is still better); a restart after 120 iterations without a gain; in negotiated routing, 25 rounds, a present penalty starting at 100 km per occupant and multiplied by 1.3 each round, and a history penalty growing by 150 km per round while a city stays shared; and fixed random seeds, so that runs are reproducible.
+
 #### Baseline against improved version
 Test: 301 judge-generated instances, 1.5 s per instance, every route validated with the judge's own `check_route`. The exact metric-TSP optimum, computed offline with an exact solver that is not part of the agent, gives a proven lower bound for each instance.
 
@@ -210,7 +214,7 @@ Chess is a two-player, deterministic, perfect-information, zero-sum game. The ju
 - The sample is small (16 games per variant), and both sides run on the same machine, so treat these as a rough ranking, not exact strengths.
 
 #### Time and memory
-`time_budget` spreads the usable clock (remaining minus a 0.5 s reserve) over the expected remaining moves, and never spends more than 15% of what is left on one move. `check_clock` raises `OutOfTime` from inside the search (checked every 64 nodes), so the agent stops promptly and plays the best move of the deepest complete search, or the partial result of the current depth when that is safe. Below 0.25 s remaining it answers immediately from move ordering. If there is only one legal move it plays it without searching. Any exception falls back to a legal move, so a bug cannot forfeit by an invalid answer. Memory is dominated by the transposition table (capped at 300,000 entries, far under the 2 GB limit).
+`time_budget` spreads the usable clock (remaining minus a 0.5 s reserve) over the expected remaining moves, and never spends more than 15% of what is left on one move. The per-move target assumes max(20, 36 − ply/4) moves remain, and one move may use up to 3 times the target. These values are hand-chosen, not tuned. `check_clock` raises `OutOfTime` from inside the search (checked every 64 nodes), so the agent stops promptly and plays the best move of the deepest complete search, or the partial result of the current depth when that is safe. Below 0.25 s remaining it answers immediately from move ordering. If there is only one legal move it plays it without searching. Any exception falls back to a legal move, so a bug cannot forfeit by an invalid answer. Memory is dominated by the transposition table (capped at 300,000 entries, far under the 2 GB limit).
 
 #### Limits
 - The evaluation is simple: material and piece-square tables only. It has no mobility, pawn-structure or king-safety terms beyond the tables, and the table values are not tuned by us.
