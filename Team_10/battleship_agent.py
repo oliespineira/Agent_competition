@@ -61,16 +61,23 @@ import random
 import numpy as np
 
 # ---------------------------------------------------------------------------------
-# Switches (each optimisation cycle changes one of them; see README).
+# Settings. Each improvement cycle in the README changed one of them.
 # ---------------------------------------------------------------------------------
-MOVE_RATES = (0.0, 0.25, 1.0)  # hypotheses for P(rival moves a ship on its turn) [Session 23]
+# Hypotheses for P(rival moves a ship on its turn) [Session 23]. 0 and 1 are the two
+# extremes; 0.25 is a hand-chosen middle case for a rival that moves only now and then.
+# It was not tuned: Bayes over the three shifts weight to whichever fits the rival best.
+MOVE_RATES = (0.0, 0.25, 1.0)
 DEFENSIVE_MOVES = True     # move one of our undamaged ships every turn
-DESIGNED_PLACEMENT = True  # random layout with no two ships touching, all able to move
+DESIGNED_PLACEMENT = True  # random layout with no two ships sharing a side, all able to move
 USE_SONAR = True
-SONAR_THRESHOLD = 0.12     # scan only while hunting and the best cell is below this
-RESERVE_S = 0.6            # below this clock, play the cheap fallback
-TARGET_NODE_CAP = 20000    # limit on backtracking nodes per turn (time safety)
-EXTRA_SHIP_WEIGHT = 0.3    # prior: fewer ships explaining a group of hits is more likely
+SONAR_THRESHOLD = 0.12     # scan only while hunting and the best cell is below this (0.08 and 0.20 tested worse)
+RESERVE_S = 0.6            # below this clock, play the cheap fallback. Hand-chosen: whole games
+                           # use about 0.2 s, so 0.6 s is a wide margin for the cheap rule
+TARGET_NODE_CAP = 20000    # limit on backtracking nodes per turn (time safety). Hand-chosen
+                           # round number, not measured or tuned
+EXTRA_SHIP_WEIGHT = 0.3    # prior: fewer ships explaining a group of hits is more likely.
+                           # Each extra ship multiplies an assignment's weight by 0.3.
+                           # Hand-chosen, not tuned: only needs to be clearly below 1
 
 DIRS = {"N": (-1, 0), "S": (1, 0), "E": (0, 1), "W": (0, -1)}
 
@@ -79,18 +86,21 @@ DIRS = {"N": (-1, 0), "S": (1, 0), "E": (0, 1), "W": (0, -1)}
 # Geometry
 # ---------------------------------------------------------------------------------
 def ship_cells(row, col, orientation, length):
+    """The cells a ship covers, given its top-left cell and orientation ("H" or "V")."""
     if orientation == "H":
         return [(row, col + i) for i in range(length)]
     return [(row + i, col) for i in range(length)]
 
 
 def fits(row, col, orientation, length, size):
+    """True if a ship with this top-left cell and orientation stays inside the board."""
     if orientation == "H":
         return 0 <= row < size and 0 <= col and col + length - 1 < size
     return 0 <= col < size and 0 <= row and row + length - 1 < size
 
 
 def neighbours(cell, size):
+    """The cells that share a side with `cell` (up, down, left, right), inside the board."""
     r, c = cell
     return [(r + dr, c + dc) for dr, dc in DIRS.values() if 0 <= r + dr < size and 0 <= c + dc < size]
 
@@ -99,13 +109,15 @@ def neighbours(cell, size):
 # Required algorithms (tested by check_requirements): also used by the agent.
 # ---------------------------------------------------------------------------------
 def consistent_placements(length, board_size, blocked, required):
-    """CSP domain of one ship [Session 8]: every [row, col, orientation] consistent with the
-    constraints (inside the board, avoids `blocked`, covers every `required` cell).
+    """Every position [row, col, orientation] where one ship of `length` could be.
 
-    Forward checking [Session 9]: with required cells, values that cannot cover all of them
-    are pruned before testing: they must be in one line, and only top-left cells
-    within `length` of them are tried.
-    """
+    A position is valid if the ship stays on the board, avoids every `blocked` cell and
+    covers every `required` cell. In CSP terms [Session 8] this list is the ship's domain:
+    all the values its variable can still take.
+    To avoid testing hopeless positions we prune first, as in forward checking [Session 9].
+    If some cells are required, they must lie in a single row (horizontal ship) or a single
+    column (vertical ship), otherwise that orientation is skipped. And we only try top-left
+    cells close enough to reach all of them, instead of the whole board."""
     blocked = {tuple(c) for c in blocked}
     required = {tuple(c) for c in required}
     found = []
@@ -132,8 +144,13 @@ def consistent_placements(length, board_size, blocked, required):
 
 
 def sonar_likelihood(reading, true_count, region_cells, correct_probability):
-    """Likelihood P(reading | true count) [Session 23]: the published sensor model, with
-    impossible readings removed and the rest renormalised."""
+    """How likely is this sonar reading if the square really holds `true_count` ship cells?
+
+    This is the sensor model [Session 23]. The sonar is right with probability
+    `correct_probability`; otherwise it is off by one, up or down, with equal chance.
+    Near the limits some errors are impossible (a count cannot be negative or larger than
+    the cells in the square), so we drop them and share their probability among the
+    readings that remain."""
     error = (1 - correct_probability) / 2
     raw = {true_count: correct_probability, true_count - 1: error, true_count + 1: error}
     valid = {k: v for k, v in raw.items() if 0 <= k <= region_cells}
@@ -142,8 +159,12 @@ def sonar_likelihood(reading, true_count, region_cells, correct_probability):
 
 
 def sonar_posterior(prior, reading, region_cells, correct_probability):
-    """Bayes' rule [Session 23]: posterior P(count | reading) is proportional to
-    likelihood P(reading | count) times prior P(count), then normalised."""
+    """Update our belief about the true count in the square after a sonar reading.
+
+    This is Bayes' rule [Session 23]: for each possible count we multiply how likely it was
+    before the scan (the prior) by how likely the reading is if that count were true (the
+    likelihood), and then rescale so everything adds up to 1. If the reading is impossible
+    under every count, we keep the prior unchanged."""
     joint = {key: float(p) * sonar_likelihood(reading, int(key), region_cells, correct_probability)
              for key, p in prior.items()}
     total = sum(joint.values())
@@ -153,12 +174,14 @@ def sonar_posterior(prior, reading, region_cells, correct_probability):
 
 
 def predict_ship_belief(belief, length, orientation, move_probability):
-    """PREDICT step of the belief state [Session 17 "Hidden movement"], with probabilities.
+    """Move the belief forward one rival turn: the PREDICT step [Session 17 "Hidden movement"].
 
-    Transition model: with move_probability the ship moves one cell, chosen uniformly
-    among the directions where it stays on the board; otherwise (or if it cannot
-    move) it stays. Like predict_belief in Session 17, but each destination receives a share
-    of the probability instead of just being added to a set."""
+    `belief` gives, for each top-left cell, the probability that this ship is there.
+    The transition model: with `move_probability` the ship moves one cell, in one of the
+    directions where it still fits on the board, all equally likely; otherwise it stays.
+    A ship that cannot move at all stays where it is.
+    It is the predict_belief function of Session 17, but with probabilities: instead of
+    adding each destination to a set, we give it its share of the probability."""
     size = len(belief)
     new = [[0.0] * size for _ in range(size)]
     for row in range(size):
@@ -185,7 +208,12 @@ _MODEL_CACHE = {}
 
 
 def _model(length, orientation, size):
-    """Valid top-left mask and the transition structure of predict_ship_belief."""
+    """Precompute what predict_np needs for one ship shape, so the game does not pay for it.
+
+    Returns: which top-left cells fit on the board, which of them can move in each
+    direction, how many directions each one has (stored as 1/number, its share), and which
+    cells can move at all. Results are cached; the 10x10 board is filled in at import time,
+    before the clock starts."""
     key = (length, orientation, size)
     if key not in _MODEL_CACHE:
         valid = np.zeros((size, size), dtype=bool)
@@ -212,8 +240,10 @@ for _length in (2, 3, 4, 5):          # precompute at import time (not on the cl
 
 
 def _shift(array, dr, dc):
-    """out[r + dr, c + dc] = array[r, c] (mass leaving the board is dropped; never happens
-    here because the move masks only allow on-board destinations)."""
+    """Slide a whole grid by (dr, dc) cells; whatever falls off the board is dropped.
+
+    Nothing is ever lost here, because predict_np only shifts positions that are allowed to
+    move in that direction."""
     out = np.zeros_like(array)
     size = array.shape[0]
     rs, rd = (slice(0, size - dr), slice(dr, size)) if dr >= 0 else (slice(-dr, size), slice(0, size + dr))
@@ -223,7 +253,10 @@ def _shift(array, dr, dc):
 
 
 def predict_np(grid, length, orientation, p):
-    """Same transition model as predict_ship_belief, on a numpy grid."""
+    """The same PREDICT step as predict_ship_belief, written with numpy so it runs fast.
+
+    Instead of looping over cells, we move whole grids at once: each position keeps 1 - p of
+    its probability and sends p, split equally, to the positions it can move to."""
     if p <= 0:
         return grid
     _, moves, share, can_move = _model(length, orientation, grid.shape[0])
@@ -234,8 +267,11 @@ def predict_np(grid, length, orientation, p):
 
 
 def occupancy(grid, length, orientation):
-    """Marginal P(cell is covered by this ship) [Session 23]: add the probability of every
-    position of the ship that covers the cell."""
+    """For each cell, the probability that this ship covers it.
+
+    A cell is covered if the ship's top-left cell is at one of the `length` positions just
+    before it, so we add up the probability of those positions. This is a marginal
+    probability [Session 23]: we sum over every position that leads to the same answer."""
     occ = np.zeros_like(grid)
     size = grid.shape[0]
     for k in range(length):
@@ -247,8 +283,10 @@ def occupancy(grid, length, orientation):
 
 
 def zero_covering(grid, length, orientation, cell):
-    """FILTER step [Session 17]: remove every position of this ship that covers cell (they
-    would have given a different observation)."""
+    """Rule out every position of this ship that would cover `cell`: the FILTER step [Session 17].
+
+    We use it when a shot proves the cell was empty: any position covering it would have
+    given a different result, so its probability becomes 0."""
     r, c = cell
     if orientation == "H":
         grid[r, max(0, c - length + 1):c + 1] = 0.0
@@ -257,7 +295,7 @@ def zero_covering(grid, length, orientation, cell):
 
 
 def overlap_counts(length, orientation, size, region):
-    """For each top-left, how many of the ship's cells fall inside the region box."""
+    """For each top-left cell, how many of the ship's cells would fall inside the sonar square."""
     r0, r1, c0, c1 = region
     rows = np.arange(size)[:, None]
     cols = np.arange(size)[None, :]
@@ -274,6 +312,12 @@ def overlap_counts(length, orientation, size, region):
 # Belief over the enemy fleet
 # ---------------------------------------------------------------------------------
 class ShipBelief:
+    """Our belief about where one enemy ship is.
+
+    For each orientation ("H" and "V") we keep a 10x10 grid: the probability that the ship's
+    top-left cell is there. Together the two grids add up to 1. At the start every position
+    that fits on the board is equally likely."""
+
     def __init__(self, length, size, allowed):
         self.length = length
         self.grids = {}
@@ -282,14 +326,20 @@ class ShipBelief:
         self.normalise(allowed)
 
     def mass(self):
+        """Total probability left in both grids (1 after normalising)."""
         return float(self.grids["H"].sum() + self.grids["V"].sum())
 
     def normalise(self, allowed, recent_misses=()):
+        """Rescale the grids so they add up to 1 again.
+
+        If nothing is left, the belief has hit a contradiction [Session 17 "Filtering and
+        contradictions"]: the ship moved more than this hypothesis allowed, so every position
+        was ruled out. Then we start over from every allowed position, ruling out only our
+        latest misses, which are still likely to be true. If even that leaves nothing, we start
+        from the allowed positions alone."""
         total = self.mass()
         if not np.isfinite(total) or total < 1e-12:
-            # Empty belief = contradiction [Session 17 "Filtering and contradictions"]: the
-            # rival moved more than this hypothesis assumed. Re-check assumptions:
-            # restart from every allowed position, keeping only the freshest misses.
+            # Nothing left: the ship moved more than this hypothesis allowed (see docstring).
             for o in ("H", "V"):
                 self.grids[o] = allowed[(self.length, o)].astype(float)
                 for cell in recent_misses:
@@ -303,12 +353,17 @@ class ShipBelief:
             self.grids[o] /= total
 
     def occupancy(self):
+        """For each cell, the probability that this ship covers it, in either orientation."""
         return occupancy(self.grids["H"], self.length, "H") + occupancy(self.grids["V"], self.length, "V")
 
 
 class Tracker:
-    """The belief state [Session 17] under ONE hypothesis about how often the rival moves,
-    updated incrementally from the observations."""
+    """Everything we know about the enemy fleet, under ONE guess of how often the rival moves.
+
+    It keeps a ShipBelief for every enemy ship that is not sunk yet [Session 17], plus the
+    facts we are sure of: our hits, our misses and the ships we sank. Each turn it only
+    reads the new observations, so it never redoes old work. We run three Trackers side by
+    side, one per value of MOVE_RATES."""
 
     def __init__(self, size, lengths, my_parity, move_rate):
         self.size = size
@@ -332,9 +387,11 @@ class Tracker:
 
     # --- PREDICT [Session 17] ---------------------------------------------------------------
     def advance_to(self, turn):
-        """One PREDICT step per rival turn since the belief was last updated. Only one
-        enemy ship moves per turn, so the move probability is split among the ships
-        that can still move."""
+        """Apply one PREDICT step for every rival turn since our belief was last updated.
+
+        The rival moves at most one ship per turn, so the chance that a given ship moved is
+        the move rate split among the ships that can still move. A ship that has been hit is
+        stuck where it is, so it does not count."""
         steps = sum(1 for t in range(self.belief_turn + 1, turn + 1) if t % 2 != self.my_parity)
         self.belief_turn = max(self.belief_turn, turn)
         if steps == 0 or self.move_rate <= 0 or not self.ships:
@@ -348,20 +405,31 @@ class Tracker:
                 ship.normalise(self.allowed, self.recent_misses)
 
     def anchored_unsunk(self):
-        """Lower bound on the enemy ships that are hit but not sunk (they cannot move)."""
+        """How many enemy ships we know are hit but not sunk, and therefore cannot move.
+
+        We count at most one: if there are unexplained hits, at least one ship is stuck. It may
+        be more, so this is a safe lower bound."""
         return 1 if self.unexplained_hits() > 0 else 0
 
     def unexplained_hits(self):
-        """Hits not belonging to sunk ships. Deduced with certainty [Session 11]:
-        total hits minus the lengths of the sunk ships, whatever the attribution."""
+        """How many of our hits do not belong to a ship we have already sunk.
+
+        This is known for certain [Session 11]: total hits minus the lengths of the sunk ships,
+        whichever cells those ships actually had."""
         return len(self.hits) - sum(length for _, length, _ in self.sunk_events)
 
     def attributions(self, cap=40):
-        """Which hit cells belong to each sunk ship, as a CSP [Session 8] solved by
-        backtracking. Variables: the SUNK events. Domain of each: lines of `length`
-        hit cells through its SUNK cell, all hit before it (the SUNK shot is always
-        the ship's last hit). Constraint: no two sunk ships share a cell. If only one
-        assignment survives, the attribution is deduced with certainty [Session 11]."""
+        """Work out which of our hit cells belonged to each ship we sank.
+
+        When two ships touch, a SUNK result does not tell us which hits were part of it. We
+        solve it as a small CSP [Session 8] with backtracking:
+          - Variables: the SUNK events.
+          - Domain of each: straight lines of `length` hit cells through the cell where it sank,
+            all hit before that turn (the shot that sinks a ship is always its last hit).
+          - Constraint: no two sunk ships share a cell.
+        Every solution is a possible explanation. If only one survives, we know the answer for
+        certain [Session 11]. We keep at most `cap` solutions; 40 is a hand-chosen limit, not
+        tuned, that keeps the search fast while still allowing several explanations."""
         if self._attributions is not None:
             return self._attributions
         events = sorted(self.sunk_events, key=lambda e: e[2])
@@ -393,6 +461,15 @@ class Tracker:
 
     # --- FILTER [Session 17] ---------------------------------------------------------------
     def apply_shot(self, entry):
+        """Update the beliefs with the result of one of our shots: the FILTER step [Session 17].
+
+          - While we are hunting, the result is also evidence about the move-rate guess: we
+            add to log_weight how likely this guess thought a hit was [Session 23].
+          - MISS: the cell was empty at that moment, so no ship can be covering it.
+          - HIT: a ship is stuck on that cell for the rest of the game, so no other ship can
+            be there. Target mode (the CSP) will look for the hit ship itself.
+          - SUNK: also removes that ship from the beliefs (see sink).
+        Shots at a cell that was already damaged give no new information and are skipped."""
         cell = tuple(entry["target"])
         turn = entry["turn"]
         if entry.get("already_damaged"):
@@ -400,11 +477,14 @@ class Tracker:
         if self.unexplained_hits() == 0 and self.ships:
             # Bayes over hypotheses [Session 23]: multiply in the likelihood this hypothesis
             # gave to the observed result (logs avoid underflow; clipped so a single
-            # surprise cannot rule a hypothesis out for good).
+            # surprise cannot rule a hypothesis out for good). The 0.02 / 0.98 limits are
+            # hand-chosen: one surprise costs at most log(1/0.02), about 4 units of log-weight.
             p_hit = min(0.98, max(0.02, float(self.hunt_map()[cell])))
             self.log_weight += np.log(p_hit if entry["result"] != "MISS" else 1 - p_hit)
         if entry["result"] == "MISS":
             self.last_miss[cell] = turn
+            # Keep the last 3 misses for a belief restart (normalise): recent enough to still
+            # be true for a moving ship. The number 3 is hand-chosen, not tuned.
             self.recent_misses = (self.recent_misses + [cell])[-3:]
             for ship in self.ships:
                 for o in ("H", "V"):
@@ -422,6 +502,7 @@ class Tracker:
             self.sink(cell, int(entry["sunk_length"]))
 
     def sink(self, cell, length):
+        """Record a SUNK result and stop tracking one enemy ship of that length."""
         self.sunk_events.append((cell, length, self.hits[cell]))
         self._attributions = None
         if length in self.unsunk_lengths:
@@ -432,14 +513,18 @@ class Tracker:
                 break
 
     def apply_sonar(self, entry, correct):
-        """Bayes update of the belief with a sonar reading [Session 23].
+        """Update the beliefs with a sonar reading, using Bayes' rule [Session 23].
 
-        1. Prior over the true count in the 3x3: for each ship, P(k of its cells are in
-           the square); adding the ships together is marginalisation, summing over
-           every combination [Sessions 23 and 25] (np.convolve does exactly that sum).
-        2. Posterior over the count with sonar_posterior.
-        3. Each position of each ship is reweighted by how compatible it is with the
-           posterior count, then normalised."""
+        The sonar tells us, with some noise, how many ship cells are inside a 3x3 square.
+          1. Before the reading: for each ship, how likely it is to have 0, 1, 2... cells in
+             the square. Adding the ships together gives how likely each total count is. This
+             is a marginalisation [Sessions 23 and 25]: we sum over every way the ships could
+             produce the same total (np.convolve does exactly that sum).
+          2. After the reading: sonar_posterior turns that into updated probabilities for the
+             true count.
+          3. Each position of each ship is then scaled up or down depending on how well it fits
+             the updated count, and the beliefs are normalised again.
+        We only use sonar while every live ship can still move (no unexplained hits)."""
         if not self.ships or self.unexplained_hits() > 0:
             return                                  # only modelled while every live ship is mobile
         r, c = entry["center"]
@@ -477,14 +562,18 @@ class Tracker:
             ship.normalise(self.allowed, self.recent_misses)
 
     def ingest(self, observation):
-        """Process only the new observations, in turn order: PREDICT, then FILTER."""
+        """Read only the observations we have not seen yet, in the order they happened.
+
+        For each one we first move the beliefs forward to that turn (PREDICT) and then apply
+        the result (FILTER). If the judge does not send the sonar accuracy we assume 0.8, a
+        hand-chosen fallback; normally the observation provides it."""
         shots = observation["my_shots"][self.shots_seen:]
         sonar = observation["my_sonar"][self.sonar_seen:]
         self.shots_seen += len(shots)
         self.sonar_seen += len(sonar)
         entries = sorted([(e["turn"], "shot", e) for e in shots] + [(e["turn"], "sonar", e) for e in sonar],
                          key=lambda item: item[0])
-        correct = observation.get("sonar_correct_probability", 0.8)
+        correct = observation.get("sonar_correct_probability", 0.8)  # 0.8: hand-chosen fallback
         for turn, kind, entry in entries:
             self.advance_to(turn - 1)
             if kind == "shot":
@@ -496,15 +585,20 @@ class Tracker:
 
     # --- decisions ----------------------------------------------------------------
     def hunt_map(self):
+        """For each cell, the expected number of enemy ship cells there, adding every live ship."""
         occ = np.zeros((self.size, self.size))
         for ship in self.ships:
             occ += ship.occupancy()
         return occ
 
     def target_map(self):
-        """Target mode as a CSP [Sessions 8 and 9]: count, for each cell, the consistent
-        assignments (over every possible sunk-ship attribution) that put a ship
-        there. Returns None in hunt mode."""
+        """Score the cells around our hits, in target mode, as a CSP [Sessions 8 and 9].
+
+        We look for every way the still-floating ships could cover all our unexplained hits,
+        and count how often each cell appears in those solutions. We try every possible
+        explanation of the sunk ships (attributions), since each one leaves different hits to
+        explain. If the evidence contradicts itself and nothing fits, we simply score the cells
+        next to the hits. Returns None when there is nothing to target."""
         if self.unexplained_hits() <= 0:
             return None
         weights = {}
@@ -524,9 +618,14 @@ class Tracker:
         return weights
 
     def _target_weights(self, unresolved, resolved, weights, state):
-        """Backtracking search [Session 8]: pick the first uncovered hit (variable), try each
-        consistent ship position through it (domain, pruned by forward checking [Session 9]),
-        recurse, and undo the choice when returning."""
+        """Find every way the remaining ships can cover the unexplained hits, by backtracking [Session 8].
+
+        We take the oldest hit not yet covered (the variable), try each ship position that
+        covers it and is still consistent (its domain, already pruned by forward checking
+        [Session 9]), go on to the next uncovered hit, and undo the choice when we come back.
+        Each complete solution adds weight to the cells it would occupy. A solution that uses
+        more ships gets less weight (EXTRA_SHIP_WEIGHT per ship), because a few ships explaining
+        all the hits is more likely than many."""
         unresolved = sorted(unresolved, key=lambda x: (self.hits[x], x))
         hit_set = set(unresolved)
         blocked = sorted(resolved)
@@ -540,10 +639,10 @@ class Tracker:
                     cells = ship_cells(r, c, o, L)
                     hit_cells = [x for x in cells if x in hit_set]
                     if len(hit_cells) == L:
-                        continue                    # all hit would mean sunk
+                        continue                    # every cell hit would mean it is sunk, not floating
                     first = min(self.hits[x] for x in hit_cells)
                     if any(self.last_miss.get(x, -1) > first for x in cells if x not in hit_set):
-                        continue                    # missed there after the ship was anchored
+                        continue                    # we missed there after the ship was hit and stuck
                     options.append((frozenset(cells), frozenset(hit_cells)))
                 domains[(cell, L)] = options
 
@@ -581,6 +680,7 @@ STATE = {"trackers": None, "last_key": None, "last_answer": None}
 
 
 def _argmax_cell(scores, exclude):
+    """The cell with the highest score, skipping `exclude`. A tiny random amount breaks ties."""
     best, best_value = None, -1.0
     for cell, value in scores.items():
         if cell in exclude:
@@ -592,8 +692,11 @@ def _argmax_cell(scores, exclude):
 
 
 def _hunt_shot(trackers, exclude):
-    """Combine the hypotheses [Session 23]: normalise their scores into posterior
-    probabilities and weight each belief's map by them; shoot the best cell."""
+    """Choose a hunting shot by combining the three move-rate guesses [Session 23].
+
+    Each Tracker's log_weight says how well its guess has predicted our shots so far. We
+    turn those into probabilities, mix the three hunt maps with them, and shoot the most
+    promising cell. We also return the mixed map, which decides whether to use sonar."""
     best = max(t.log_weight for t in trackers)
     weights = [np.exp(t.log_weight - best) for t in trackers]
     total = sum(weights)
@@ -604,7 +707,7 @@ def _hunt_shot(trackers, exclude):
 
 
 def _sonar_center(tracker, occ):
-    """Scan where the 3x3 square holds the most expected ship cells."""
+    """Where to scan: the centre of the 3x3 square with the most expected ship cells."""
     size = tracker.size
     best, best_value = None, -1.0
     for r in range(size):
@@ -616,6 +719,7 @@ def _sonar_center(tracker, occ):
 
 
 def _damaged(observation):
+    """Cells where we already hit a ship. We never shoot them again."""
     cells = set()
     for shot in observation["my_shots"]:
         if shot["result"] in ("HIT", "SUNK") or shot.get("already_damaged"):
@@ -624,7 +728,10 @@ def _damaged(observation):
 
 
 def _cheap_shot(observation):
-    """Fallback without the belief: around unexplained hits, else a random parity cell."""
+    """A fast shot that needs no belief, for when time is short or something went wrong.
+
+    If some hits are not explained by sunk ships, shoot next to one of them. Otherwise shoot
+    a random cell of the checkerboard pattern, avoiding damaged cells and recent shots."""
     size = observation["board_size"]
     damaged = _damaged(observation)
     sunk_cells = 0
@@ -635,6 +742,8 @@ def _cheap_shot(observation):
         around = [x for cell in hits for x in neighbours(cell, size) if x not in damaged]
         if around:
             return random.choice(around)
+    # Skip the cells of our last 20 shots: ships may have moved since, but recently
+    # searched water is the least likely place for one. 20 is hand-chosen, not tuned.
     recent = {tuple(s["target"]) for s in observation["my_shots"][-20:]}
     cells = [(r, c) for r in range(size) for c in range(size) if (r + c) % 2 == 0 and (r, c) not in damaged | recent]
     if not cells:
@@ -646,15 +755,16 @@ def _cheap_shot(observation):
 # Our own fleet
 # ---------------------------------------------------------------------------------
 def _designed_placement(observation):
-    """Place our fleet at random, but with no two ships touching, not even diagonally: 
-    Ships kept apart are harder to find. When the rival sinks one, its next shots around
-    that area do not land on a second ship. Each ship also has free water around it, so
-    it can move from the very first turn.
-    Each ship is placed in turn on a random free cell, and the cells around it (its
-    "halo") are reserved. If a ship has no room left, we start the whole layout again;
-    2000 attempts is far more than ever needed. If all of them fail, we return None and
-    the judge places the ships for us."""
+    """Place our fleet at random, with no two ships sharing a side.
 
+    Ships kept apart are harder to find: when the rival sinks one, its next shots around
+    that area do not land on a second ship. The gap also leaves free water next to every
+    ship, so each one can move from the very first turn. Ships may still touch diagonally,
+    because the reserved "halo" only uses the four side neighbours (neighbours()).
+    Each ship is placed in turn on a random free position, and its halo is reserved.
+    If a ship has no room left, we start the whole layout again. 2000 attempts is a
+    hand-chosen safety limit, far more than ever needed; if all of them fail, we return
+    None and the judge places the ships for us."""
     size = observation["board_size"]
     fleet = observation["fleet"]
     for _ in range(2000):
@@ -686,17 +796,23 @@ def _designed_placement(observation):
 
 
 def _choose_move(observation):
-    """Defence: pick which of our ships to move this turn, and where: Moving is free,
-       and the rival does not shoot again at cells where it missed. So a ship
-      that drifts into water the rival has already searched becomes very hard to find.
-      Each legal move gets a score, and we play the highest one:
+    """Defence: pick which of our ships to move this turn, and where.
+
+    Moving is free, and the rival does not shoot again at cells where it missed. So a ship
+    that drifts into water the rival has already searched becomes very hard to find.
+    Each legal move gets a score, and we play the highest one:
       - +3 for every cell that leaves the danger zone (our damaged ships and the cells
-        around them, which is where the rival will aim next), -2 for every cell that
-        stays in it.
+        next to them, which is where the rival will aim next), and -2 for every cell
+        that ends up inside it.
       - +1 for a sideways move: all of the ship's cells change, while a move along its
         own axis keeps most of them in place.
-      - A small bonus for short ships, which are easier to hide.
-      - A random tie-breaker, so the rival cannot predict our moves.
+      - +0.3 per cell of length below 6 (so +0.9 for the 3-cell ships), because short
+        ships are easier to hide.
+      - A random number between 0 and 1, as large as the sideways bonus, so that close
+        moves are chosen at random and the rival cannot predict us.
+    These weights are hand-chosen: they only set the order of the preferences above
+    (escape danger first, then move sideways, then prefer short ships) and were not
+    tuned. The defence as a whole was tested (v2 in the README), the weights were not.
     Damaged ships cannot move, so legal_moves only contains undamaged ones."""
     moves = observation["legal_moves"]
     if not moves:
@@ -730,11 +846,16 @@ def _choose_move(observation):
 # Answer validation (mirrors the judge's validator, so we never lose on format)
 # ---------------------------------------------------------------------------------
 def _valid_cell(cell, size):
+    """True if `cell` is a [row, col] pair of integers inside the board."""
     return (isinstance(cell, list) and len(cell) == 2 and all(type(v) is int for v in cell)
             and all(0 <= v < size for v in cell))
 
 
 def _safe(answer, observation):
+    """Check our answer against the judge's rules and repair it if needed.
+
+    An illegal move is dropped, an impossible sonar becomes a shot, and an invalid shot is
+    replaced by a cheap one. This way a bug can cost us a good move, but never the game."""
     size = observation["board_size"]
     move = answer.get("move")
     if move is not None and move not in observation["legal_moves"]:
@@ -753,7 +874,8 @@ def _safe(answer, observation):
 # Entry point
 # ---------------------------------------------------------------------------------
 def act(observation):
-    """Entry point: the judge calls this every turn and we return our answer:
+    """Entry point: the judge calls this every turn and we return our answer.
+
     In the placement phase we reset the game state and place our ships.
     After that, every turn goes through _decide(). Two safety measures protect us:
       - If the judge asks again about the same situation (this can happen after the
@@ -761,7 +883,6 @@ def act(observation):
       - If anything goes wrong inside _decide(), we fall back to a simple shot instead
         of crashing. Every answer is then checked by _safe(), so the judge never
         receives an invalid one."""
-    
     if observation["phase"] == "placement":
         STATE.update(trackers=None, last_key=None, last_answer=None)
         if DESIGNED_PLACEMENT:
@@ -798,7 +919,6 @@ def _decide(observation):
        cell is unlikely (below SONAR_THRESHOLD) and we still have sonar, scan instead
        of shooting, because the information is worth more.
     6. If nothing else works, use the cheap shot."""
-
     size = observation["board_size"]
     clock = observation.get("time_remaining_s")
     move = _choose_move(observation) if DEFENSIVE_MOVES else None
@@ -807,7 +927,7 @@ def _decide(observation):
 
     trackers = STATE["trackers"]
     if trackers is None:
-        lengths = [5, 4, 3, 3, 2] # standard fleet: carrier, battleship, cruiser, submarine, destroyer
+        lengths = [5, 4, 3, 3, 2]  # standard fleet: carrier, battleship, cruiser, submarine, destroyer
         trackers = [Tracker(size, lengths, (observation["turn"] + 1) % 2, q) for q in MOVE_RATES]
         STATE["trackers"] = trackers
     for tracker in trackers:
